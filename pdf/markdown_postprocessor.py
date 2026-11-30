@@ -22,7 +22,7 @@
 - assets передаются как словарь путь → bytes.
 - Старый интерфейс с markdown_path и merged_json_path также сохранён.
 
-Typical use
+Типичное применение
 -----------
 
     from markdown_postprocessor import postprocess_markdown
@@ -89,7 +89,7 @@ _REFERENCE_PAGE_START_RE = re.compile(r"^\s*(?:<span\b[^>]*>\s*</span>\s*)?\[\d{
 
 
 class _TextExtractor(HTMLParser):
-    """Small HTML-to-text converter which keeps visible text and spacing."""
+    """Небольшой конвертер HTML в текст, сохраняющий видимый текст и интервалы."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -107,7 +107,7 @@ class _TextExtractor(HTMLParser):
 
 
 class _ListItemExtractor(HTMLParser):
-    """Extract top-level <li> text from a Marker ListGroup HTML fragment."""
+    """Извлекает текст верхнего уровня <li> из фрагмента HTML ListGroup."""
 
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -142,7 +142,7 @@ class _ListItemExtractor(HTMLParser):
 
 
 def _extract_list_group_items(value: str) -> list[str]:
-    """Return visible text for each top-level <li> in ListGroup.html."""
+    """Возвращает видимый текст для каждого элемента <li> верхнего уровня в файле ListGroup.html."""
     parser = _ListItemExtractor()
     try:
         parser.feed(value or "")
@@ -158,14 +158,14 @@ def _html_to_text(value: str) -> str:
         parser.feed(value or "")
         parser.close()
     except Exception:
-        # The fallback is deliberately conservative; it removes tags but keeps
-        # their visible contents rather than trying to repair malformed HTML.
+        # Этот резервный вариант намеренно сделан консервативным: он удаляет теги, 
+        # но сохраняет их видимое содержимое, вместо того чтобы пытаться исправить некорректный HTML-код.
         return html.unescape(_HTML_TAG_RE.sub(" ", value or ""))
     return " ".join(" ".join(parser.parts).split())
 
 
 def _markdown_to_text(value: str) -> str:
-    """Strip Markdown presentation while keeping the visible words."""
+    """Удаляет разметку Markdown, сохранив при этом видимый текст."""
     text = value or ""
     text = _MD_IMAGE_RE.sub(lambda m: " " + (m.group(1) or "") + " ", text)
     text = _MD_LINK_RE.sub(r"\1", text)
@@ -191,7 +191,7 @@ def _tokens(value: str, *, is_html: bool = False) -> list[str]:
 
 
 def _similarity(left: Sequence[str], right: Sequence[str]) -> float:
-    """Similarity score resilient to Markdown/HTML formatting differences."""
+    """Показатель сходства, устойчивый к различиям в форматировании Markdown/HTML."""
     if not left or not right:
         return 0.0
     left_counter = Counter(left)
@@ -201,8 +201,8 @@ def _similarity(left: Sequence[str], right: Sequence[str]) -> float:
     recall = overlap / max(1, sum(right_counter.values()))
     f1 = (2 * precision * recall / (precision + recall)) if precision + recall else 0.0
     seq = difflib.SequenceMatcher(None, " ".join(left), " ".join(right), autojunk=False).ratio()
-    # F1 handles punctuation/formatting variations; sequence ratio keeps block
-    # boundaries meaningful when several neighbouring blocks share vocabulary.
+    # F1 учитывает вариации в пунктуации и форматировании; коэффициент последовательности (sequence ratio) 
+    # позволяет сохранить осмысленность границ блоков в тех случаях, когда соседние блоки имеют общую лексику.
     return max(f1, seq * 0.92)
 
 
@@ -234,7 +234,7 @@ class JsonDescriptor:
 
 
 def _split_markdown_pages(markdown: str) -> tuple[str, list[tuple[int, str, str]]]:
-    """Return prefix and [(page_index, marker, body), ...]."""
+    """Возвращает префикс иd [(page_index, marker, body), ...]."""
     matches = list(_PAGE_MARKER_RE.finditer(markdown))
     if not matches:
         return "", [(0, "", markdown)]
@@ -252,7 +252,7 @@ def _is_bullet_start(line: str) -> bool:
 
 
 def _normalize_redundant_list_prefix(line: str) -> str:
-    """Удалить дублирующиеся префиксы списков в Markdown/OCR-тексте.
+    """Удаляет дублирующиеся префиксы списков в Markdown/OCR-тексте.
 
     Примеры:
         '- • Item' -> '- Item'
@@ -297,7 +297,7 @@ def _normalize_redundant_list_prefix(line: str) -> str:
 
 
 def _split_markdown_units(body: str) -> list[MarkdownUnit]:
-    """Split a page into paragraphs, headings, images, tables and list items."""
+    """Разделяет страницу на абзацы, заголовки, изображения, таблицы и элементы списков."""
     lines = body.splitlines()
     raw_blocks: list[str] = []
     current: list[str] = []
@@ -358,15 +358,16 @@ def _split_markdown_units(body: str) -> list[MarkdownUnit]:
 
 
 def _collect_descriptors(page_node: Mapping[str, Any], page_index: int) -> list[JsonDescriptor]:
-    """Collect matchable JSON blocks, including ListItems stored inside ListGroup.html.
+    """Соберает сопоставимые JSON-блоки, включая элементы списка (ListItems), содержащиеся внутри ListGroup.html. 
 
-    Marker may represent a list in either of two ways:
-    - individual ListItem child nodes;
-    - a ListGroup whose HTML contains <li> elements and whose children are empty.
+       Маркер может представлять список одним из двух способов:
+        - в виде отдельных дочерних узлов — элементов списка (ListItem); 
+        - в виде группы элементов списка (ListGroup), HTML-код которой содержит элементы `<li>`, при этом сами дочерние узлы отсутствуют. 
 
-    The second form is converted into virtual ListItem descriptors. These virtual
-    descriptors intentionally have no bbox: only the enclosing ListGroup has
-    geometry, so individual item coordinates must not be fabricated.
+       Второй вариант преобразуется в виртуальные дескрипторы элементов списка (ListItem). 
+       У таких виртуальных дескрипторов намеренно отсутствует ограничивающий прямоугольник (bbox): 
+       геометрическими характеристиками обладает только содержащая их группа (ListGroup), 
+       поэтому координаты отдельных элементов создавать искусственно не следует.
     """
     descriptors: list[JsonDescriptor] = []
     skip_types = {"Page", "PageHeader"}
@@ -414,9 +415,9 @@ def _collect_descriptors(page_node: Mapping[str, Any], page_index: int) -> list[
             return
 
         if block_type in group_types:
-            # Some Marker versions put every list entry in ListGroup.html and
-            # leave children empty. Build virtual entries only when real
-            # ListItem nodes are not present, avoiding duplicate descriptors.
+            # В некоторых версиях Marker каждый элемент списка помещается в ListGroup.html, 
+            # при этом дочерние элементы остаются пустыми. Виртуальные элементы создаются только в том случае, 
+            # если отсутствуют фактические узлы ListItem, это позволяет избежать дублирования дескрипторов.
             if block_type == "ListGroup" and not contains_list_item(node):
                 list_items = _extract_list_group_items(node_html)
                 for item_index, item_text in enumerate(list_items):
@@ -487,9 +488,9 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
     anchor_matches = 0
     list_item_matches = 0
 
-    # First bind standalone HTML anchors to their corresponding Marker Reference
-    # node. These are real structural elements, often placed between a caption
-    # and a table, and must not drift to the end of the page as unmatched text.
+    # Сначала привязывает отдельные HTML-якоря к соответствующим им узлам-ссылкам на маркеры (Marker Reference nodes). 
+    # Это реальные структурные элементы, которые зачастую располагаются между подписью и таблицей, 
+    # они не должны смещаться в конец страницы в качестве «бесхозного» текста.
     for unit_index, unit in enumerate(units):
         anchor_match = re.search(r"\bid\s*=\s*['\"]([^'\"]+)['\"]", unit.text, flags=re.I)
         if not anchor_match:
@@ -509,9 +510,9 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
                 pass
             anchor_matches += 1
 
-    # Match Marker-rendered and pdf_extractor-recovered image files.
-    # Ambiguous cases remain unmatched: the page-level safety guard below
-    # preserves source order rather than guessing an image position.
+    # Сопоставление файлов изображений, полученных с помощью Marker и извлеченных посредством pdf_extractor. 
+    # В неоднозначных случаях сопоставление не выполняется: предусмотренный на уровне страниц защитный механизм 
+    # сохраняет исходный порядок элементов, не пытаясь угадать точное расположение изображения.
     image_matches = 0
     assigned_image_node_ids: set[str] = set()
 
@@ -526,7 +527,7 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
         image_path = image_match.group("path").strip().strip("<>")
         descriptor = None
 
-        # 1. Marker-generated image names encode block kind and ID.
+        # 1. Имена изображений, созданные маркером, содержат информацию о типе блока и его ID.
         marker_match = _MARKER_IMAGE_FILE_RE.search(image_path)
         if marker_match:
             expected_page_index = int(marker_match.group("page"))
@@ -546,8 +547,9 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
             if len(candidates) == 1:
                 descriptor = candidates[0]
 
-        # 2. Recovered image names encode PDF page and image index, but not
-        #    the Marker node ID. Match only if one Picture is available there.
+        # 2. Имена изображений, извлеченные с помощью pdf_extractor, содержат информацию о странице PDF 
+        # и индексе изображения, но не ID узла Marker. 
+        # Сопоставление выполняется только в случае наличия одного доступного элемента Picture.
         if descriptor is None:
             recovered_match = _RECOVERED_IMAGE_RE.search(image_path)
             if recovered_match:
@@ -577,10 +579,10 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
         assigned_image_node_ids.add(descriptor.node_id)
         image_matches += 1
 
-    # Match Markdown list units to ListItem descriptors in document order.
-    # Marker can provide real ListItem nodes or virtual entries extracted from
-    # ListGroup.html. Monotonic sequence alignment avoids crossing list items
-    # when several groups occur on the same page.
+    # Сопоставьте элементы списка в формате Markdown с дескрипторами `ListItem` в порядке их следования в документе.
+    # Маркер может предоставлять как реальные узлы `ListItem`, так и виртуальные записи, извлеченные из `ListGroup.html`. 
+    # Использование монотонного выравнивания последовательностей позволяет избежать пересечения элементов списка в тех случаях, 
+    # когда на одной странице присутствует несколько групп.
     list_unit_indices = [
         index
         for index, unit in enumerate(units)
@@ -599,8 +601,8 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
             ]
             for unit_index in list_unit_indices
         ]
-        # dp[i][j] is the best total match score using the first i Markdown
-        # list units and first j JSON list items. Skipping either side is allowed.
+        # dp[i][j] — это наилучший суммарный показатель соответствия при использовании первых i элементов списка Markdown 
+        # и первых j элементов списка JSON. Допускается пропуск элементов с любой из сторон.
         dp = [[0.0] * (col_count + 1) for _ in range(row_count + 1)]
         choice = [[None] * (col_count + 1) for _ in range(row_count + 1)]
         for i in range(1, row_count + 1):
@@ -639,19 +641,18 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
             unit.matched_node_id = descriptor.node_id
             unit.matched_node_ids = [descriptor.node_id]
             unit.matched_block_type = "ListItem"
-            # Virtual items intentionally have no individual bbox. Do not copy
-            # the enclosing ListGroup bbox onto every child item.
+            # Виртуальные элементы намеренно не имеют собственных ограничивающих рамок (bbox). 
+            # Не следует копировать ограничивающую рамку, охватывающую ListGroup, для каждого дочернего элемента.
             unit.bbox = descriptor.bbox
             unit.match_score = round(score, 4)
             assigned_units.add(unit_index)
             list_item_matches += 1
 
-    # Detect a single Markdown paragraph assembled from adjacent Marker text
-    # blocks (for example, the end of a left column followed by the start of
-    # the right column). When multiple JSON blocks occur as near-exact,
-    # non-overlapping substrings and collectively cover the paragraph, bind
-    # the Markdown unit to all of them. Its reading-order anchor is the first
-    # textual part, not whichever partial block happens to score highest.
+    # Выявляет единый абзац разметки Markdown, сформированный из текста, расположенного в смежных блоках (например, 
+    # в конце левого столбца и в начале правого). Если несколько JSON-блоков представлены в виде практически идентичных, 
+    # неперекрывающихся подстрок, которые в совокупности образуют данный абзац, свяжите этот фрагмент Markdown со всеми указанными блоками. 
+    # В качестве якоря, определяющего порядок чтения, используйте первую текстовую часть — независимо от того, какой из отдельных 
+    # блоков получил более высокий показатель соответствия.
     for unit_index, unit in enumerate(units):
         if unit_index in assigned_units or _IMAGE_RE.search(unit.text):
             continue
@@ -709,8 +710,8 @@ def _match_units(units: list[MarkdownUnit], descriptors: list[JsonDescriptor], m
             if score >= min_score:
                 pairs.append((score, unit_index, desc_index))
 
-    # Global best-first assignment prevents an early generic block from
-    # consuming a descriptor which is a much better match for a later block.
+    # Глобальное назначение по принципу «лучший вариант — первым» предотвращает ситуацию, 
+    # когда ранний, более общий блок занимает дескриптор, который гораздо лучше подходит для последующего блока.
     pairs.sort(reverse=True)
     for score, unit_index, desc_index in pairs:
         if unit_index in assigned_units or desc_index in assigned_descriptors:
@@ -760,11 +761,12 @@ def _reading_order(
     *,
     wide_width_ratio: float,
 ) -> tuple[list[MarkdownUnit], str]:
-    """Order wide blocks, then left and right columns, top-to-bottom.
+    """Сначала располагаются полноширинные блоки, затем — левая и правая колонки (в порядке сверху вниз). 
 
-    A small prelude handles short title labels (for example "Research Article")
-    directly above a wide title. Centered table captions are treated as part of
-    the full-width table band even when the caption text itself is short.
+       Небольшой вводный элемент размещает краткие заголовки (например, «Научная статья»)
+       непосредственно над основным заголовком, занимающим всю ширину полосы. Подписи к таблицам,
+       выровненные по центру, рассматриваются как часть полноширинного табличного блока —
+       даже в тех случаях, когда сам текст подписи невелик.
     """
     page_bbox = page_node.get("bbox") or [0, 0, 601, 801]
     page_width = max(1.0, float(page_bbox[2]) - float(page_bbox[0]))
@@ -798,9 +800,9 @@ def _reading_order(
     if wide:
         min_wide_top = min(float(u.bbox[1]) for u in wide if u.bbox)
         max_wide_bottom = max(float(u.bbox[3]) for u in wide if u.bbox)
-        # Narrow blocks located above the end of the wide band belong to
-        # front matter (e.g. centered affiliations and metadata on page 1),
-        # not to the two-column body. Sort them together with wide blocks.
+        # Узкие блоки, расположенные над краем широкой полосы, относятся к начальной части публикации (например, 
+        # сведения об авторах и метаданные, размещенные по центру на первой странице), а не к двухколоночному 
+        # основному тексту. Их следует группировать вместе с широкими блоками.
         front_matter = [
             u for u in narrow
             if u.bbox and float(u.bbox[1]) < max_wide_bottom
@@ -835,7 +837,9 @@ def _strip_list_prefix(value: str) -> str:
 
 
 def _split_references(value: str, *, preserve_prefix: bool = True) -> list[str]:
-    """Split a references section into one Markdown list item per [n] record."""
+    """Разбивает раздел со списком литературы так, чтобы каждая запись [n] 
+       представляла собой отдельный элемент списка в формате Markdown.
+    """
     text = " ".join(value.split())
     if not text:
         return []
@@ -844,8 +848,8 @@ def _split_references(value: str, *, preserve_prefix: bool = True) -> list[str]:
         return ["- " + text] if text else []
 
     prefix = text[: matches[0].start()].strip()
-    # Retain page anchors (e.g. <span id="page-8-0"></span>) before the first
-    # reference. Other pre-reference text is retained too; it is not guessed away.
+    # Сохраняет якорные метки (например, <span id="page-8-0"></span>), расположенные перед первой ссылкой. 
+    # Весь остальной текст, предшествующий ссылке, также сохраняется — он не удаляется на основании каких-либо предположений.
     prefix = prefix if preserve_prefix else ""
     entries: list[str] = []
     for index, match in enumerate(matches):
@@ -865,11 +869,11 @@ def _split_backmatter(
     *,
     references_started: bool = False,
 ) -> tuple[list[MarkdownUnit], dict[str, Any]]:
-    """Separate merged back-matter headings and bibliography entries.
+    """Разделяет объединенные заголовки заключительных разделов и библиографические записи. 
 
-    Detection is content-based rather than tied to a fixed page number, so the
-    same handling works when another article has a different page count or the
-    References section begins earlier/later.
+    Механизм обнаружения основан на анализе содержания, а не на привязке к конкретному номеру страницы; 
+    благодаря этому один и тот же алгоритм корректно работает даже в тех случаях, когда в другой статье 
+    количество страниц отличается или раздел «Список литературы» начинается раньше или позже.
     """
     combined_index = next(
         (i for i, unit in enumerate(units) if _BACKMATTER_HEADING_RE.search(unit.text)),
@@ -886,7 +890,7 @@ def _split_backmatter(
             start = match.end()
             end = matches[idx + 1].start() if idx + 1 < len(matches) else len(combined)
             body = combined[start:end].strip()
-            # These are section headings in the PDF, not new content.
+            # Это заголовки разделов в PDF-файле, а не новый контент.
             rebuilt.append(MarkdownUnit(text=f"### {heading}", original_index=units[combined_index].original_index))
             if heading.casefold().endswith("conclusions") or heading.casefold() != "references":
                 if body:
@@ -894,8 +898,8 @@ def _split_backmatter(
             else:
                 references_detected = True
                 reference_text = body
-                # Include any following Markdown list items/continuation lines
-                # from this page; they belong to the same References section.
+                # Включает все последующие элементы списка в формате Markdown (или строки продолжения) 
+                # с этой страницы; они относятся к тому же разделу «Список литературы».
                 for extra in units[combined_index + 1:]:
                     extra_text = _strip_list_prefix(extra.text)
                     if extra_text:
@@ -911,8 +915,8 @@ def _split_backmatter(
                 "backmatter_detected": True,
                 "references_started": True,
             }
-        # If the References heading was a standalone block with no text after it,
-        # retain following blocks; a later page may continue the bibliography.
+        # Если заголовок «Список литературы» представляет собой отдельный блок, за которым не следует текст, 
+        # сохраняет последующие блоки; возможно, библиография продолжится на одной из следующих страниц.
         rebuilt.extend(units[combined_index + 1:])
         return rebuilt, {
             "headings_split": len(matches),
@@ -923,9 +927,9 @@ def _split_backmatter(
             ),
         }
 
-    # On subsequent pages, numbered bibliography items may continue without a
-    # repeated References heading. Only split when the previous page established
-    # that the bibliography has started and this page begins with [n].
+    # На последующих страницах нумерованные пункты библиографии могут продолжаться без повторного заголовка «Список литературы» (References). 
+    # Разрыв допустим только в том случае, если на предыдущей странице уже было обозначено начало библиографии, 
+    # а текущая страница начинается с пункта [n].
     if references_started and units:
         first_text = _strip_list_prefix(units[0].text)
         if _REFERENCE_PAGE_START_RE.match(first_text):
@@ -957,7 +961,7 @@ def _render_page(marker: str, units: Sequence[MarkdownUnit]) -> str:
 
 
 def _safe_asset_path(name: str) -> Path:
-    """Return a safe relative asset path; reject traversal and absolute paths."""
+    """Возвращает безопасный относительный путь к активу; отказывается от обходных и абсолютных путей."""
     normalized = str(name).replace("\\", "/")
     pure = Path(normalized)
     if pure.is_absolute() or re.match(r"^[A-Za-z]:", normalized):
@@ -972,7 +976,7 @@ def _load_markdown_input(
     markdown_text: str | Path | None,
     markdown_path: str | Path | None,
 ) -> tuple[str, str | None]:
-    """Load Markdown from memory, or from a legacy path argument."""
+    """Загружает Markdown из памяти или по пути, указанному в устаревшем аргументе."""
     if markdown_text is not None:
         if isinstance(markdown_text, Path):
             path = markdown_text.expanduser().resolve()
@@ -996,31 +1000,31 @@ def _load_markdown_input(
     if markdown_path is not None:
         path = Path(markdown_path).expanduser().resolve()
         if not path.is_file():
-            raise FileNotFoundError(f"Markdown file not found: {path}")
+            raise FileNotFoundError(f"Файл Markdown не найден: {path}")
         return path.read_text(encoding="utf-8-sig"), path.name
 
-    raise ValueError("Pass markdown_text or markdown_path")
+    raise ValueError("Передайте markdown_text или markdown_path")
 
 
 def _load_json_input(
     merged_json_data: Mapping[str, Any] | str | bytes | bytearray | Path | None,
     merged_json_path: str | Path | None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Load merged JSON from memory, JSON text/bytes, or a legacy file path."""
+    """Загружает объединенный JSON из памяти, текст/байты JSON или устаревший путь к файлу."""
     value: Any = merged_json_data
     source_name: str | None = None
 
     if value is None and merged_json_path is not None:
         path = Path(merged_json_path).expanduser().resolve()
         if not path.is_file():
-            raise FileNotFoundError(f"Merged JSON file not found: {path}")
+            raise FileNotFoundError(f"Объединенный JSON-файл не найден: {path}")
         value = json.loads(path.read_text(encoding="utf-8-sig"))
         source_name = path.name
 
     elif isinstance(value, Path):
         path = value.expanduser().resolve()
         if not path.is_file():
-            raise FileNotFoundError(f"Merged JSON file not found: {path}")
+            raise FileNotFoundError(f"Объединенный JSON-файл не найден: {path}")
         value = json.loads(path.read_text(encoding="utf-8-sig"))
         source_name = path.name
 
@@ -1028,7 +1032,7 @@ def _load_json_input(
         value = json.loads(bytes(value).decode("utf-8-sig"))
 
     elif isinstance(value, str):
-        # Backward compatibility for positional path input.
+        # Обратная совместимость для позиционного ввода пути.
         stripped = value.lstrip()
         is_json_text = stripped.startswith("{") or stripped.startswith("[")
         if not is_json_text and len(value) < 4096 and "\n" not in value and "\r" not in value:
@@ -1046,7 +1050,7 @@ def _load_json_input(
             value = json.loads(value)
 
     if not isinstance(value, Mapping):
-        raise TypeError("merged_json_data must be a JSON object or path to one")
+        raise TypeError("Параметр merged_json_data должен быть объектом JSON или путем к нему.")
 
     return dict(value), source_name
 
@@ -1069,40 +1073,40 @@ def postprocess_markdown(
     reorder_pages: bool = True,
     split_backmatter: bool = True,
 ) -> dict[str, Any]:
-    """Postprocess Markdown using Marker geometry, in memory by default.
+    """Постобработка Markdown с использованием геометрических данных Marker; по умолчанию выполняется в оперативной памяти.
 
-    Preferred pipeline use::
+    Рекомендуемый вариант использования:
 
-        result = postprocess_markdown(
-            extracted["markdown_text"],
-            extracted["merged_json_data"],
-            assets=extracted["assets"],
-            source_name="book.pdf",
-            output=False,
-        )
+    result = postprocess_markdown(
+                extracted["markdown_text"],
+                extracted["merged_json_data"],
+                assets=extracted["assets"],
+                source_name="book.pdf",
+                output=False,
+                )
 
-    Args:
-        markdown_text: Markdown string from ``extract_pdf``. A Path is accepted
-            for convenience, but passing a string path should use markdown_path.
-        merged_json_data: Merged Marker JSON dictionary from ``extract_pdf``.
-            JSON text/bytes and Path are also accepted.
-        assets: In-memory image assets from ``extract_pdf`` (relative path -> bytes).
-        source_name: Original PDF filename, used for output naming and diagnostics.
-        output: If False (default), create no files or directories. If True,
-            save processed Markdown, diagnostics JSON and, by default, image assets.
-        output_dir: Required when output=True.
-        markdown_path / merged_json_path: Backward-compatible file input arguments.
-        output_path / report_path: Optional explicit output filenames; only valid
-            with output=True.
-        save_assets: Persist supplied assets when output=True.
-        min_match_score: Minimum text-match score (0..1).
-        wide_width_ratio: Fraction of page width used to classify full-width blocks.
-        reorder_pages: Apply geometry-based ordering where safe.
-        split_backmatter: Split recognized end sections and references.
+    Аргументы:
+    markdown_text: Строка в формате Markdown, полученная из ``extract_pdf``. \n
+                   Для удобства можно передать путь к файлу (тип Path), однако для передачи пути в виде \n
+                   строки следует использовать параметр ``markdown_path``. \n
+    merged_json_data: Объединенные JSON-данные Marker, полученные из ``extract_pdf``. \n
+                      Также допускается передача JSON в виде текста, байтов или пути к файлу (Path). \n
+    assets: Изображения, хранящиеся в оперативной памяти (получены из ``extract_pdf``; словарь: относительный путь -> байты). \n
+    source_name: Имя исходного PDF-файла; используется для именования выходных файлов и диагностики. \n
+    output: Если ``False`` (по умолчанию), файлы и директории не создаются. \n
+            Если ``True``, сохраняются обработанный Markdown, JSON-файл с диагностическими данными и (по умолчанию) изображения. 
+    output_dir: Обязательный параметр, если ``output=True``. \n
+    markdown_path / merged_json_path: Аргументы для ввода данных из файлов (сохранены для обратной совместимости). \n
+    output_path / report_path: Необязательные явные пути для выходных файлов; используются только при ``output=True``. \n
+    save_assets: Если ``True`` (при ``output=True``), сохраняет переданные изображения на диск. \n
+    min_match_score: Минимальный порог совпадения текста (от 0 до 1). \n
+    wide_width_ratio: Доля ширины страницы, используемая для классификации блоков, занимающих всю ширину страницы. \n
+    ​​reorder_pages: Выполнение переупорядочивания страниц на основе геометрических данных (если это безопасно). \n
+    split_backmatter: Отделение распознанных заключительных разделов (backmatter) и списка литературы. 
 
-    Returns:
-        ``markdown_text``, ``merged_json_data``, ``assets``, ``report``,
-        ``changed`` and optional output paths. No input object is mutated.
+    Возвращаемые значения:
+    ``markdown_text``, ``merged_json_data``, ``assets``, ``report``, ``changed``, \n
+    а также (при необходимости) пути к выходным файлам. Исходные объекты не изменяются.
     """
     if not 0.0 <= min_match_score <= 1.0:
         raise ValueError("min_match_score must be between 0 and 1")
@@ -1112,7 +1116,7 @@ def postprocess_markdown(
     if not output and (output_path is not None or report_path is not None):
         raise ValueError(
             "output_path/report_path require output=True. "
-            "output_dir may be supplied in memory mode but will not be created or used."
+            "Параметр output_dir можно указать в режиме работы в памяти (in-memory mode), но он не будет создан или использован."
         )
     if output and output_dir is None:
         raise ValueError("output_dir is required when output=True")
@@ -1129,7 +1133,7 @@ def postprocess_markdown(
     json_pages = merged.get("children")
     if not isinstance(json_pages, list):
         raise ValueError(
-            "Merged JSON must contain a top-level 'children' array of page nodes"
+            "Объединенный JSON должен содержать массив `children` верхнего уровня, состоящий из узлов страниц."
         )
 
     asset_data: dict[str, bytes] = {}
@@ -1183,7 +1187,7 @@ def postprocess_markdown(
 
         descriptors = _collect_descriptors(json_page, page_index)
 
-        # Detect ListGroup anywhere in the page tree, not only as a direct child.
+        # Обнаруживает ListGroup в любом месте дерева страницы, а не только в качестве прямого дочернего элемента.
         def contains_block_type(node: Mapping[str, Any], wanted: str) -> bool:
             if str(node.get("block_type") or "") == wanted:
                 return True
@@ -1218,7 +1222,8 @@ def postprocess_markdown(
                 "unmatched_units": [],
             }
 
-        # A visual unit without a verified JSON bbox must not be moved.
+        # Визуальный элемент, для которого отсутствует проверенный ограничивающий прямоугольник (bbox) 
+        # в формате JSON, перемещать нельзя.
         unmatched_images = [
             unit for unit in units
             if _IMAGE_RE.search(unit.text)
@@ -1301,7 +1306,7 @@ def postprocess_markdown(
     output_md: Path | None = None
     output_report: Path | None = None
 
-    # Check Markdown image references against the in-memory asset dictionary.
+    # Сверяет ссылки на изображения в формате Markdown со словарём ресурсов, хранящимся в памяти.
     referenced_assets = {
         _safe_asset_path(match.group("path").strip().strip("<>" )).as_posix()
         for match in _IMAGE_RE.finditer(result_text)
