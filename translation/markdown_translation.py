@@ -1,8 +1,10 @@
-"""Prepare Markdown for manual translation and restore translated text.
+"""Подготовка Markdown-файл для перевода на русский язык вручную и восстановление 
+в нём переведённого текста.
 
-The module keeps Markdown structure in the source document. It exports
-translatable text fragments to XLSX, protects Markdown syntax and restores
-translations into the original source using saved character offsets.
+Модуль сохраняет структуру Markdown в исходном документе. Он экспортирует фрагменты 
+текста, подлежащие переводу, в формат XLSX, защищает синтаксис Markdown, а затем 
+вставляет переведенные фрагменты обратно в исходный документ, используя сохраненные 
+смещения символов.
 
 Typical use::
 

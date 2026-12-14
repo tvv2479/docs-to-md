@@ -86,6 +86,9 @@ _BACKMATTER_HEADING_RE = re.compile(
 )
 _REFERENCE_RE = re.compile(r"(?<!\w)\[(?P<number>\d{1,3})\](?!\w)")
 _REFERENCE_PAGE_START_RE = re.compile(r"^\s*(?:<span\b[^>]*>\s*</span>\s*)?\[\d{1,3}\]", re.I)
+_ELEMENT_ID_COMMENT_RE = re.compile(
+    r"^<!--\s*element_id\s*:\s*(?P<element_id>[A-Za-z0-9_-]+)\s*-->$"
+)
 
 
 class _TextExtractor(HTMLParser):
@@ -210,6 +213,7 @@ def _similarity(left: Sequence[str], right: Sequence[str]) -> float:
 class MarkdownUnit:
     text: str
     original_index: int
+    element_id: str | None = None
     matched_node_id: str | None = None
     matched_node_ids: list[str] | None = None
     matched_block_type: str | None = None
@@ -297,26 +301,45 @@ def _normalize_redundant_list_prefix(line: str) -> str:
 
 
 def _split_markdown_units(body: str) -> list[MarkdownUnit]:
-    """Разделяет страницу на абзацы, заголовки, изображения, таблицы и элементы списков."""
+    """Split Markdown into units and attach element_id comments to their blocks."""
     lines = body.splitlines()
-    raw_blocks: list[str] = []
+    raw_blocks: list[tuple[str, str | None]] = []
     current: list[str] = []
     current_kind: str | None = None
+    current_element_id: str | None = None
+    pending_element_id: str | None = None
     in_fence = False
 
     def flush() -> None:
-        nonlocal current, current_kind
+        nonlocal current, current_kind, current_element_id
         value = "\n".join(current).strip("\n")
         if value.strip():
-            raw_blocks.append(value)
+            raw_blocks.append((value, current_element_id))
         current = []
         current_kind = None
+        current_element_id = None
 
     for line in lines:
         stripped = line.strip()
+
+        if not in_fence:
+            id_match = _ELEMENT_ID_COMMENT_RE.fullmatch(stripped)
+            if id_match:
+                if current:
+                    flush()
+                if pending_element_id is not None:
+                    raise ValueError(
+                        "Found consecutive element_id comments without a Markdown block: "
+                        f"{pending_element_id!r}, {id_match.group('element_id')!r}"
+                    )
+                pending_element_id = id_match.group("element_id")
+                continue
+
         if stripped.startswith("```") or stripped.startswith("~~~"):
             if not current:
                 current_kind = "fence"
+                current_element_id = pending_element_id
+                pending_element_id = None
             current.append(line)
             in_fence = not in_fence
             continue
@@ -324,7 +347,6 @@ def _split_markdown_units(body: str) -> list[MarkdownUnit]:
             current.append(line)
             continue
 
-        # Нормализация дублирующихся префиксов списков Markdown/OCR.
         line = _normalize_redundant_list_prefix(line)
         stripped = line.strip()
 
@@ -339,7 +361,8 @@ def _split_markdown_units(body: str) -> list[MarkdownUnit]:
 
         if is_image:
             flush()
-            raw_blocks.append(line.strip())
+            raw_blocks.append((line.strip(), pending_element_id))
+            pending_element_id = None
             continue
 
         if is_bullet and current:
@@ -351,10 +374,20 @@ def _split_markdown_units(body: str) -> list[MarkdownUnit]:
 
         if not current:
             current_kind = "list" if is_bullet else "heading" if is_heading else "table" if is_table else "text"
+            current_element_id = pending_element_id
+            pending_element_id = None
         current.append(line)
-    flush()
 
-    return [MarkdownUnit(text=block, original_index=i) for i, block in enumerate(raw_blocks)]
+    flush()
+    if pending_element_id is not None:
+        raise ValueError(
+            f"element_id comment {pending_element_id!r} is not followed by a Markdown block"
+        )
+
+    return [
+        MarkdownUnit(text=block, original_index=i, element_id=element_id)
+        for i, (block, element_id) in enumerate(raw_blocks)
+    ]
 
 
 def _collect_descriptors(page_node: Mapping[str, Any], page_index: int) -> list[JsonDescriptor]:
@@ -883,6 +916,7 @@ def _split_backmatter(
         combined = _strip_list_prefix(units[combined_index].text)
         matches = list(_BACKMATTER_HEADING_RE.finditer(combined))
         rebuilt: list[MarkdownUnit] = units[:combined_index]
+        source_element_id = units[combined_index].element_id
         reference_text = ""
         references_detected = False
         for idx, match in enumerate(matches):
@@ -891,7 +925,12 @@ def _split_backmatter(
             end = matches[idx + 1].start() if idx + 1 < len(matches) else len(combined)
             body = combined[start:end].strip()
             # Это заголовки разделов в PDF-файле, а не новый контент.
-            rebuilt.append(MarkdownUnit(text=f"### {heading}", original_index=units[combined_index].original_index))
+            rebuilt.append(MarkdownUnit(
+                text=f"### {heading}",
+                original_index=units[combined_index].original_index,
+                element_id=source_element_id,
+            ))
+            source_element_id = None
             if heading.casefold().endswith("conclusions") or heading.casefold() != "references":
                 if body:
                     rebuilt.append(MarkdownUnit(text=body, original_index=units[combined_index].original_index))
@@ -908,7 +947,12 @@ def _split_backmatter(
         if references_detected and reference_text:
             refs = _split_references(reference_text)
             for ref in refs:
-                rebuilt.append(MarkdownUnit(text=ref, original_index=units[combined_index].original_index))
+                rebuilt.append(MarkdownUnit(
+                    text=ref,
+                    original_index=units[combined_index].original_index,
+                    element_id=source_element_id,
+                ))
+                source_element_id = None
             return rebuilt, {
                 "headings_split": len(matches),
                 "references_split": len(refs),
@@ -937,7 +981,15 @@ def _split_backmatter(
             combined = " ".join(part for part in combined_parts if part)
             refs = _split_references(combined)
             if refs:
-                rebuilt = [MarkdownUnit(text=ref, original_index=i) for i, ref in enumerate(refs)]
+                old_ids = [unit.element_id for unit in units]
+                rebuilt = [
+                    MarkdownUnit(
+                        text=ref,
+                        original_index=i,
+                        element_id=old_ids[i] if i < len(old_ids) else None,
+                    )
+                    for i, ref in enumerate(refs)
+                ]
                 return rebuilt, {
                     "headings_split": 0,
                     "references_split": len(refs),
@@ -953,11 +1005,216 @@ def _split_backmatter(
     }
 
 
-def _render_page(marker: str, units: Sequence[MarkdownUnit]) -> str:
+def _render_units(
+    units: Sequence[MarkdownUnit],
+    element_ids: Sequence[str],
+) -> str:
+    """Render Markdown units with an HTML element_id comment before each block."""
+    if len(units) != len(element_ids):
+        raise ValueError("Every Markdown unit must have exactly one element_id")
+
+    rendered: list[str] = []
+    for unit, element_id in zip(units, element_ids):
+        content = unit.text.strip()
+        if content:
+            rendered.append(f"<!-- element_id: {element_id} -->\n{content}")
+    return "\n\n".join(rendered)
+
+
+def _render_page(
+    marker: str,
+    units: Sequence[MarkdownUnit],
+    element_ids: Sequence[str],
+) -> str:
+    body = _render_units(units, element_ids)
+    if marker:
+        return marker + ("\n\n" + body if body else "")
+    return body
+
+
+def _render_page_without_ids(marker: str, units: Sequence[MarkdownUnit]) -> str:
+    """Render a page as the previous postprocessor did, without ID comments."""
     body = "\n\n".join(unit.text.strip() for unit in units if unit.text.strip())
     if marker:
         return marker + ("\n\n" + body if body else "")
     return body
+
+
+def _normalize_identifier(value: str, *, fallback: str) -> str:
+    """Normalize an identifier for safe use in an HTML comment."""
+    normalized = re.sub(r"[^A-Za-z0-9_-]+", "_", str(value).strip()).strip("_-")
+    return normalized or fallback
+
+
+def _assign_element_id(
+    unit: MarkdownUnit,
+    *,
+    prefix: str,
+    used_ids: set[str],
+    next_sequence: int,
+) -> tuple[str, int]:
+    """Reuse a valid existing ID or generate a unique ID for a Markdown unit."""
+    if unit.element_id:
+        element_id = _normalize_identifier(unit.element_id, fallback="element")
+        if element_id in used_ids:
+            raise ValueError(f"Duplicate element_id found in Markdown: {element_id}")
+    else:
+        while f"{prefix}_el{next_sequence:06d}" in used_ids:
+            next_sequence += 1
+        element_id = f"{prefix}_el{next_sequence:06d}"
+        next_sequence += 1
+
+    used_ids.add(element_id)
+    unit.element_id = element_id
+    return element_id, next_sequence
+
+
+_ELEMENT_TYPE_BY_MARKER = {
+    "title": "heading",
+    "sectionheader": "heading",
+    "heading": "heading",
+    "heading1": "heading",
+    "heading2": "heading",
+    "heading3": "heading",
+    "text": "paragraph",
+    "textinline": "paragraph",
+    "textblock": "paragraph",
+    "narrativetext": "paragraph",
+    "plaintext": "paragraph",
+    "listitem": "list_item",
+    "table": "table",
+    "picture": "image",
+    "figure": "image",
+    "diagram": "image",
+    "caption": "caption",
+    "equation": "equation",
+    "formula": "equation",
+    "pageheader": "header",
+    "header": "header",
+    "pagefooter": "footer",
+    "footer": "footer",
+}
+
+
+def _infer_markdown_element_type(unit: MarkdownUnit) -> str:
+    """Infer a normalized element type when there is no Marker match."""
+    text = unit.text.strip()
+    if _IMAGE_RE.search(text):
+        return "image"
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    if lines and all(line.startswith("|") for line in lines):
+        return "table"
+    if lines and re.match(r"^#{1,6}\s+", lines[0]):
+        return "heading"
+    if lines and _is_bullet_start(lines[0]):
+        return "list_item"
+    if text.startswith(("$$", r"\[", r"\begin{")):
+        return "equation"
+    return "paragraph"
+
+
+def _build_element_metadata(
+    unit: MarkdownUnit,
+    *,
+    element_id: str,
+    document_id: str,
+    unit_id: str,
+    page_index: int | None,
+    source_page_start: int,
+    reading_order: int,
+    descriptor_lookup: Mapping[str, JsonDescriptor],
+    match_attempted: bool = True,
+    match_reason: str | None = None,
+) -> dict[str, Any]:
+    """Build metadata for one final Markdown unit without duplicating its text."""
+    source_ids = list(unit.matched_node_ids or [])
+    if not source_ids and unit.matched_node_id:
+        source_ids = [unit.matched_node_id]
+
+    source_elements: list[dict[str, Any]] = []
+    source_types: list[str] = []
+    for source_id in source_ids:
+        descriptor = descriptor_lookup.get(source_id)
+        if descriptor is None:
+            source_elements.append({
+                "source_element_id": source_id,
+                "source_type": None,
+                "bbox": None,
+                "synthetic": None,
+            })
+            continue
+        source_types.append(descriptor.block_type)
+        source_elements.append({
+            "source_element_id": descriptor.node_id,
+            "source_type": descriptor.block_type,
+            "bbox": list(descriptor.bbox) if descriptor.bbox else None,
+            "synthetic": descriptor.synthetic,
+        })
+
+    normalized_marker_types = [
+        _ELEMENT_TYPE_BY_MARKER.get(block_type.casefold())
+        for block_type in source_types
+    ]
+    normalized_marker_types = [value for value in normalized_marker_types if value]
+
+    if (
+        unit.matched_block_type
+        and unit.matched_block_type.casefold() in _ELEMENT_TYPE_BY_MARKER
+    ):
+        element_type = _ELEMENT_TYPE_BY_MARKER[unit.matched_block_type.casefold()]
+    elif normalized_marker_types and len(set(normalized_marker_types)) == 1:
+        element_type = normalized_marker_types[0]
+    else:
+        element_type = _infer_markdown_element_type(unit)
+
+    asset_paths: list[str] = []
+    for match in _IMAGE_RE.finditer(unit.text):
+        raw_path = match.group("path").strip().strip("<>")
+        if re.match(r"^(?:https?:|data:)", raw_path, re.I):
+            continue
+        try:
+            safe_path = _safe_asset_path(raw_path).as_posix()
+        except ValueError:
+            continue
+        if safe_path not in asset_paths:
+            asset_paths.append(safe_path)
+
+    if not match_attempted:
+        match_status = "not_attempted"
+        match_reason = match_reason or "matching_skipped"
+    elif not source_ids:
+        match_status = "unmatched"
+        match_reason = match_reason or "no_marker_match"
+    elif len(source_ids) > 1:
+        match_status = "composite"
+        match_reason = None
+    else:
+        match_status = "matched"
+        match_reason = None
+
+    bbox = list(unit.bbox) if len(source_ids) == 1 and unit.bbox else None
+
+    return {
+        "element_id": element_id,
+        "document_id": document_id,
+        "unit_id": unit_id,
+        "element_type": element_type,
+        "source_element_ids": source_ids,
+        "source_block_types": list(dict.fromkeys(source_types)),
+        "unit_page_number": page_index + 1 if page_index is not None else None,
+        "source_pdf_page_number": (
+            source_page_start + page_index if page_index is not None else None
+        ),
+        "reading_order": reading_order,
+        "bbox": bbox,
+        "source_elements": source_elements,
+        "match_status": match_status,
+        "match_reason": match_reason,
+        "match_score": unit.match_score,
+        "layout_class": unit.layout_class,
+        "asset_paths": asset_paths,
+        "markdown_anchor": element_id,
+    }
 
 
 def _safe_asset_path(name: str) -> Path:
@@ -1067,11 +1324,15 @@ def postprocess_markdown(
     merged_json_path: str | Path | None = None,
     output_path: str | Path | None = None,
     report_path: str | Path | None = None,
+    elements_path: str | Path | None = None,
     save_assets: bool = True,
     min_match_score: float = 0.48,
     wide_width_ratio: float = 0.55,
     reorder_pages: bool = True,
     split_backmatter: bool = True,
+    source_page_start: int = 1,
+    document_id: str | None = None,
+    unit_id: str | None = None,
 ) -> dict[str, Any]:
     """Постобработка Markdown с использованием геометрических данных Marker; по умолчанию выполняется в оперативной памяти.
 
@@ -1102,7 +1363,10 @@ def postprocess_markdown(
     min_match_score: Минимальный порог совпадения текста (от 0 до 1). \n
     wide_width_ratio: Доля ширины страницы, используемая для классификации блоков, занимающих всю ширину страницы. \n
     ​​reorder_pages: Выполнение переупорядочивания страниц на основе геометрических данных (если это безопасно). \n
-    split_backmatter: Отделение распознанных заключительных разделов (backmatter) и списка литературы. 
+    split_backmatter: Отделение распознанных заключительных разделов (backmatter) и списка литературы.
+    source_page_start: Номер первой страницы обрабатываемого PDF в исходном документе.
+    document_id: ID логического документа (статья или книга).
+    unit_id: ID обрабатываемой единицы (статья или глава).
 
     Возвращаемые значения:
     ``markdown_text``, ``merged_json_data``, ``assets``, ``report``, ``changed``, \n
@@ -1112,10 +1376,18 @@ def postprocess_markdown(
         raise ValueError("min_match_score must be between 0 and 1")
     if not 0.3 <= wide_width_ratio <= 0.9:
         raise ValueError("wide_width_ratio must be between 0.3 and 0.9")
+    if (
+        isinstance(source_page_start, bool)
+        or not isinstance(source_page_start, int)
+        or source_page_start < 1
+    ):
+        raise ValueError("source_page_start must be a positive integer")
 
-    if not output and (output_path is not None or report_path is not None):
+    if not output and (
+        output_path is not None or report_path is not None or elements_path is not None
+    ):
         raise ValueError(
-            "output_path/report_path require output=True. "
+            "output_path/report_path/elements_path require output=True. "
             "Параметр output_dir можно указать в режиме работы в памяти (in-memory mode), но он не будет создан или использован."
         )
     if output and output_dir is None:
@@ -1136,6 +1408,23 @@ def postprocess_markdown(
             "Объединенный JSON должен содержать массив `children` верхнего уровня, состоящий из узлов страниц."
         )
 
+    source_label = source_name or markdown_input_name or json_input_name or "document.pdf"
+    source_basename = str(source_label).replace("\\", "/").rsplit("/", 1)[-1]
+    inferred_id = _normalize_identifier(Path(source_basename).stem, fallback="document")
+    resolved_document_id = _normalize_identifier(
+        document_id if document_id is not None else inferred_id,
+        fallback="document",
+    )
+    resolved_unit_id = _normalize_identifier(
+        unit_id if unit_id is not None else resolved_document_id,
+        fallback=resolved_document_id,
+    )
+    element_id_prefix = (
+        resolved_unit_id
+        if resolved_unit_id == resolved_document_id
+        else f"{resolved_document_id}_{resolved_unit_id}"
+    )
+
     asset_data: dict[str, bytes] = {}
     for name, data in (assets or {}).items():
         safe_name = _safe_asset_path(str(name)).as_posix()
@@ -1144,9 +1433,42 @@ def postprocess_markdown(
         asset_data[safe_name] = bytes(data)
 
     prefix, pages = _split_markdown_pages(markdown)
+    plain_prefix = prefix
     output_pages: list[str] = []
+    plain_output_pages: list[str] = []
     page_reports: list[dict[str, Any]] = []
+    elements: list[dict[str, Any]] = []
+    reading_order = 1
+    next_element_sequence = 1
+    used_element_ids: set[str] = set()
     references_started = False
+
+    # Document-level prefix content is also represented in elements.json.
+    if prefix.strip():
+        prefix_units = _split_markdown_units(prefix)
+        prefix_ids: list[str] = []
+        for unit in prefix_units:
+            element_id, next_element_sequence = _assign_element_id(
+                unit,
+                prefix=element_id_prefix,
+                used_ids=used_element_ids,
+                next_sequence=next_element_sequence,
+            )
+            prefix_ids.append(element_id)
+            elements.append(_build_element_metadata(
+                unit,
+                element_id=element_id,
+                document_id=resolved_document_id,
+                unit_id=resolved_unit_id,
+                page_index=None,
+                source_page_start=source_page_start,
+                reading_order=reading_order,
+                descriptor_lookup={},
+                match_attempted=False,
+                match_reason="document_prefix_without_page_mapping",
+            ))
+            reading_order += 1
+        prefix = _render_units(prefix_units, prefix_ids)
 
     for page_index, marker, body in pages:
         units = _split_markdown_units(body)
@@ -1158,15 +1480,43 @@ def postprocess_markdown(
         )
 
         if json_page is None:
+            page_ids: list[str] = []
+            page_statuses: Counter[str] = Counter()
+            for unit in units:
+                element_id, next_element_sequence = _assign_element_id(
+                    unit,
+                    prefix=element_id_prefix,
+                    used_ids=used_element_ids,
+                    next_sequence=next_element_sequence,
+                )
+                page_ids.append(element_id)
+                element = _build_element_metadata(
+                    unit,
+                    element_id=element_id,
+                    document_id=resolved_document_id,
+                    unit_id=resolved_unit_id,
+                    page_index=page_index,
+                    source_page_start=source_page_start,
+                    reading_order=reading_order,
+                    descriptor_lookup={},
+                    match_attempted=False,
+                    match_reason="json_page_missing",
+                )
+                elements.append(element)
+                page_statuses[element["match_status"]] += 1
+                reading_order += 1
+
             page_reports.append({
                 "page": page_index,
                 "status": "no_matching_json_page",
                 "units": len(units),
                 "matched_units": 0,
+                "match_status_counts": dict(page_statuses),
                 "unmatched_images": [],
                 "order_mode": "preserved_no_json_page",
             })
-            output_pages.append(_render_page(marker, units))
+            output_pages.append(_render_page(marker, units, page_ids))
+            plain_output_pages.append(_render_page_without_ids(marker, units))
             continue
 
         backmatter_info = {
@@ -1174,7 +1524,6 @@ def postprocess_markdown(
             "references_split": 0,
             "backmatter_detected": False,
         }
-
         if split_backmatter:
             units, backmatter_info = _split_backmatter(
                 units,
@@ -1186,8 +1535,8 @@ def postprocess_markdown(
             )
 
         descriptors = _collect_descriptors(json_page, page_index)
+        descriptor_lookup = {descriptor.node_id: descriptor for descriptor in descriptors}
 
-        # Обнаруживает ListGroup в любом месте дерева страницы, а не только в качестве прямого дочернего элемента.
         def contains_block_type(node: Mapping[str, Any], wanted: str) -> bool:
             if str(node.get("block_type") or "") == wanted:
                 return True
@@ -1200,11 +1549,7 @@ def postprocess_markdown(
         has_list_group = contains_block_type(json_page, "ListGroup")
 
         if not backmatter_info["backmatter_detected"]:
-            match_report = _match_units(
-                units,
-                descriptors,
-                min_match_score,
-            )
+            match_report = _match_units(units, descriptors, min_match_score)
         else:
             match_report = {
                 "matched_units": 0,
@@ -1222,19 +1567,13 @@ def postprocess_markdown(
                 "unmatched_units": [],
             }
 
-        # Визуальный элемент, для которого отсутствует проверенный ограничивающий прямоугольник (bbox) 
-        # в формате JSON, перемещать нельзя.
         unmatched_images = [
             unit for unit in units
             if _IMAGE_RE.search(unit.text)
             and (unit.matched_node_id is None or unit.bbox is None)
         ]
 
-        if (
-            reorder_pages
-            and not has_list_group
-            and not backmatter_info["backmatter_detected"]
-        ):
+        if reorder_pages and not has_list_group and not backmatter_info["backmatter_detected"]:
             if unmatched_images:
                 ordered_units = units
                 order_mode = "preserved_original_due_to_unmatched_image"
@@ -1253,9 +1592,37 @@ def postprocess_markdown(
                 else "reordering_disabled"
             )
 
-        output_pages.append(
-            _render_page(marker, ordered_units)
-        )
+        page_ids: list[str] = []
+        page_statuses: Counter[str] = Counter()
+        match_attempted = not backmatter_info["backmatter_detected"]
+        match_reason = None if match_attempted else "backmatter_split"
+
+        for unit in ordered_units:
+            element_id, next_element_sequence = _assign_element_id(
+                unit,
+                prefix=element_id_prefix,
+                used_ids=used_element_ids,
+                next_sequence=next_element_sequence,
+            )
+            page_ids.append(element_id)
+            element = _build_element_metadata(
+                unit,
+                element_id=element_id,
+                document_id=resolved_document_id,
+                unit_id=resolved_unit_id,
+                page_index=page_index,
+                source_page_start=source_page_start,
+                reading_order=reading_order,
+                descriptor_lookup=descriptor_lookup,
+                match_attempted=match_attempted,
+                match_reason=match_reason,
+            )
+            elements.append(element)
+            page_statuses[element["match_status"]] += 1
+            reading_order += 1
+
+        output_pages.append(_render_page(marker, ordered_units, page_ids))
+        plain_output_pages.append(_render_page_without_ids(marker, ordered_units))
 
         page_reports.append({
             "page": page_index,
@@ -1264,15 +1631,13 @@ def postprocess_markdown(
             "units_after": len(ordered_units),
             "json_descriptors": len(descriptors),
             "matched_units": match_report["matched_units"],
+            "match_status_counts": dict(page_statuses),
             "text_matches": match_report["text_matches"],
             "image_matches": match_report["image_matches"],
             "list_matching": match_report.get("list_matching", {}),
             "unmatched_units": match_report["unmatched_units"],
             "unmatched_images": [
-                {
-                    "index": unit.original_index,
-                    "preview": unit.text[:180],
-                }
+                {"index": unit.original_index, "preview": unit.text[:180]}
                 for unit in unmatched_images
             ],
             "order_mode": order_mode,
@@ -1300,11 +1665,21 @@ def postprocess_markdown(
         + ("\n\n" if prefix and output_pages else "")
         + "\n\n".join(output_pages)
     )
-    if markdown.endswith("\n") and not result_text.endswith("\n"):
-        result_text += "\n"
+    plain_result_text = (
+        plain_prefix
+        + ("\n\n" if plain_prefix and plain_output_pages else "")
+        + "\n\n".join(plain_output_pages)
+    )
+    if markdown.endswith("\n"):
+        if not result_text.endswith("\n"):
+            result_text += "\n"
+        if not plain_result_text.endswith("\n"):
+            plain_result_text += "\n"
+    layout_changed = plain_result_text != markdown
 
     output_md: Path | None = None
     output_report: Path | None = None
+    output_elements: Path | None = None
 
     # Сверяет ссылки на изображения в формате Markdown со словарём ресурсов, хранящимся в памяти.
     referenced_assets = {
@@ -1333,23 +1708,48 @@ def postprocess_markdown(
     }
     list_matching_summary["match_threshold"] = max(min_match_score, 0.65)
 
+    element_type_counts = dict(Counter(element["element_type"] for element in elements))
+    match_status_counts = dict(Counter(element["match_status"] for element in elements))
+    exact_match_element_count = match_status_counts.get("matched", 0)
+    composite_element_count = match_status_counts.get("composite", 0)
+    matched_element_count = exact_match_element_count + composite_element_count
+    unmatched_element_count = match_status_counts.get("unmatched", 0)
+    not_attempted_element_count = match_status_counts.get("not_attempted", 0)
+
     report = {
-        "schema_version": 2,
-        "source_name": source_name or markdown_input_name or json_input_name or "document.pdf",
+        "schema_version": 4,
+        "source_name": source_label,
+        "document_id": resolved_document_id,
+        "unit_id": resolved_unit_id,
+        "element_id_prefix": element_id_prefix,
         "input_mode": "memory" if markdown_input_name is None and json_input_name is None else "mixed_or_path",
         "output_enabled": bool(output),
         "page_count_markdown": len(pages),
         "page_count_json": len(json_pages),
-        "changed": result_text != markdown,
+        "changed": layout_changed,
+        "layout_changed": layout_changed,
+        "element_id_comments_added": len(elements),
         "asset_count": len(asset_data),
         "referenced_asset_count": len(referenced_assets),
         "missing_assets": missing_assets,
+        "element_count": len(elements),
+        "matched_element_count": matched_element_count,
+        "exact_match_element_count": exact_match_element_count,
+        "composite_element_count": composite_element_count,
+        "unmatched_element_count": unmatched_element_count,
+        "not_attempted_element_count": not_attempted_element_count,
+        "match_status_counts": match_status_counts,
+        "element_type_counts": element_type_counts,
+        "source_page_start": source_page_start,
         "list_matching": list_matching_summary,
         "settings": {
             "min_match_score": min_match_score,
             "wide_width_ratio": wide_width_ratio,
             "reorder_pages": reorder_pages,
             "split_backmatter": split_backmatter,
+            "source_page_start": source_page_start,
+            "document_id": resolved_document_id,
+            "unit_id": resolved_unit_id,
         },
         "pages": page_reports,
     }
@@ -1369,6 +1769,11 @@ def postprocess_markdown(
             if report_path
             else output_root / f"{stem}.postprocess.json"
         )
+        output_elements = (
+            Path(elements_path).expanduser().resolve()
+            if elements_path
+            else output_root / "elements.json"
+        )
 
         output_md.parent.mkdir(parents=True, exist_ok=True)
         output_md.write_text(
@@ -1386,7 +1791,23 @@ def postprocess_markdown(
 
         report["markdown_output"] = str(output_md)
         report["report_output"] = str(output_report)
+        report["elements_output"] = str(output_elements)
         report["asset_output_enabled"] = bool(save_assets)
+
+        output_elements.parent.mkdir(parents=True, exist_ok=True)
+        output_elements.write_text(
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "document_id": resolved_document_id,
+                    "unit_id": resolved_unit_id,
+                    "elements": elements,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
 
         output_report.parent.mkdir(parents=True, exist_ok=True)
         output_report.write_text(
@@ -1405,8 +1826,12 @@ def postprocess_markdown(
         "markdown_text": result_text,
         "merged_json_data": merged,
         "assets": asset_data,
+        "elements": elements,
+        "document_id": resolved_document_id,
+        "unit_id": resolved_unit_id,
         "markdown_path": output_md,
         "report_path": output_report,
+        "elements_path": output_elements,
         "changed": report["changed"],
         "output_enabled": bool(output),
         "report": report,
@@ -1457,6 +1882,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     if args.output:
         print(f"Markdown: {result['markdown_path']}")
+        print(f"Elements: {result['elements_path']}")
         print(f"Report:   {result['report_path']}")
     else:
         print(result["markdown_text"])

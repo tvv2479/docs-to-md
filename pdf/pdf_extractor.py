@@ -693,26 +693,28 @@ def extract_pdf(
     min_coverage: float = 0.75,
     min_iou: float = 0.50,
 ) -> dict[str, Any]:
-    """Run Marker and return results in memory; persist only with output=True.
+    """Выполните Marker и вощзвращение результатов в память; 
+    Результаты сохраняются, только если задано output=True.
 
-    Args:
-        pdf_input: Original PDF path or bytes returned by preprocess_pdf().
-        output_dir: Output folder. Required only when output=True.
-        artifact_dict: The already initialized Marker model dictionary. Reuse
-            the same dictionary for every PDF in a batch.
-        output: If False (default), do not create output files or folders. If
-            True, save Markdown, JSON, audit and image assets.
-        source_name: Original filename when pdf_input is bytes; used for logs
-            and output naming.
+    Аргументы:
+        pdf_input: исходный путь PDF или байты, возвращаемые preprocess_pdf().
+        output_dir: Oвыходная папка. Требуется только в том случае, если output=True.
+        artifact_dict: уже инициализированный словарь модели маркера. Повторное использование 
+                       одиного и того же словаря для каждого PDF-файла в пакете.
+        output: если значение равно False (по умолчанию), не создаются выходные файлы или папки. 
+                Если True, сохраняется Markdown, JSON, ресурсы аудита и изображений.
+        source_name: исходное имя файла, если pdf_input имеет размер байт; используется для журналов 
+                     и именование выходов.
+    Возвращаемые данные:
+        Объекты в оперативной памяти: ``markdown``, ``marker_json``, ``merged_json``, 
+        ``assets`` (относительный путь к ресурсу —> байты), отчет о проверке (audit report), 
+        а также (опционально) пути к выходным файлам.
 
-    Returns:
-        In-memory ``markdown``, ``marker_json``, ``merged_json``, ``assets``
-        (relative asset path -> bytes), audit report and optional output paths.
-
-    Marker 2.1.x uses a path-based PDF provider. For byte input, the converter's
-    ``filepath_to_str(BytesIO(...))`` creates a short-lived OS temporary PDF,
-    deletes it after document rendering, and does not leave an intermediate in
-    output_dir. The application pipeline itself passes bytes between modules.
+    В Marker версии 2.1.x используется PDF-провайдер, работающий с путями к файлам. 
+    При передаче данных в формате байтов (например, через `BytesIO(...)`) конвертер создает временный 
+    PDF-файл в операционной системе, удаляет его сразу после завершения отрисовки документа и не оставляет 
+    никаких промежуточных файлов в директории вывода (`output_dir`). 
+    В самом конвейере приложения между отдельными модулями передаются именно байтовые данные.
     """
     if artifact_dict is None:
         raise ValueError(
